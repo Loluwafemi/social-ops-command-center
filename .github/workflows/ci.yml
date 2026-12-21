@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify application and infrastructure
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: command-center/package-lock.json
+
+      - name: Install dependencies
+        working-directory: command-center
+        run: npm ci
+
+      - name: Run tests
+        working-directory: command-center
+        run: npm test
+
+      - name: Check TypeScript
+        working-directory: command-center
+        run: npm run typecheck
+
+      - name: Build application
+        working-directory: command-center
+        run: npm run build
+
+      - name: Verify infrastructure contracts
+        run: ./scripts/verify-phase1.sh
