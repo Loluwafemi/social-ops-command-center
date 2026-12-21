@@ -1,4 +1,4 @@
-# Social Ops Command Center
+# <img src="assets/social-ops-logo.svg" alt="Social Ops logo" width="40" /> Social Ops Command Center
 
 Social Ops Command Center is a Docker-based control plane for scheduling social
 video releases, moderating comments, collecting post metrics, monitoring
@@ -398,3 +398,7 @@ in [`docs/OPERATIONS_AND_HARDENING_RUNBOOK.md`](docs/OPERATIONS_AND_HARDENING_RU
 - Before production use, confirm provider-specific scopes, app review status,
   token refresh behavior, and the real workflow payloads against the APIs of
   YouTube, Meta, TikTok, X, Postiz, and n8n.
+
+<p align="center">
+  <img src="assets/social-ops-logo.svg" alt="Social Ops Command Center logo" width="180" />
+</p>
