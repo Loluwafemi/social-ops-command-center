@@ -1,0 +1,16 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Node / Next.js
+node_modules/
+command-center/node_modules/
+command-center/.next/
+command-center/out/
+command-center/*.tsbuildinfo
+.npm/
+
+# Logs & OS
+*.log
+.DS_Store

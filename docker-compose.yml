@@ -1,0 +1,237 @@
+# ==============================================================================
+# Social Ops Command Center — Hardened Docker Compose Topology
+# ==============================================================================
+
+networks:
+  ops_network:
+    driver: bridge
+    name: ops_network
+  socket_proxy_net:
+    driver: bridge
+    internal: true
+    name: socket_proxy_net
+
+volumes:
+  postgres_data:
+  redis_data:
+  n8n_data:
+  postiz_uploads:
+  caddy_data:
+  caddy_config:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ops_postgres
+    restart: unless-stopped
+    networks:
+      - ops_network
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ops_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_OPS_DB:-ops_db}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ops_admin} -d ${POSTGRES_OPS_DB:-ops_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+
+  redis:
+    image: redis:7-alpine
+    container_name: ops_redis
+    restart: unless-stopped
+    networks:
+      - ops_network
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "100"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    pids_limit: 128
+    mem_limit: 256m
+
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: ops_docker_socket_proxy
+    restart: unless-stopped
+    networks:
+      - socket_proxy_net
+    environment:
+      CONTAINERS: 1
+      POST: 1
+      EXEC: 0
+      VOLUMES: 0
+      SWARM: 0
+      NETWORKS: 0
+      IMAGES: 0
+      SERVICES: 0
+      TASKS: 0
+      NODES: 0
+      SYSTEM: 0
+      EVENTS: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    pids_limit: 64
+    mem_limit: 128m
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: ops_n8n
+    restart: unless-stopped
+    user: "1000:1000"
+    networks:
+      - ops_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: ${POSTGRES_HOST:-postgres}
+      DB_POSTGRESDB_PORT: ${POSTGRES_PORT:-5432}
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_N8N_DB:-n8n_db}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-ops_admin}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY is required}
+      WEBHOOK_URL: ${N8N_WEBHOOK_URL:?N8N_WEBHOOK_URL is required}
+      N8N_HOST: n8n.${DOMAIN:?DOMAIN is required}
+      N8N_PROTOCOL: https
+      N8N_PORT: 5678
+      GENERIC_TIMEZONE: UTC
+    volumes:
+      - n8n_data:/home/node/.n8n
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1g
+
+  postiz:
+    image: ghcr.io/gitroomhq/postiz-app:latest
+    container_name: ops_postiz
+    restart: unless-stopped
+    networks:
+      - ops_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ops_admin}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-postgres}:${POSTGRES_PORT:-5432}/${POSTGRES_POSTIZ_DB:-postiz_db}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      MAIN_URL: https://postiz.${DOMAIN:?DOMAIN is required}
+      FRONTEND_URL: https://postiz.${DOMAIN:?DOMAIN is required}
+      NEXT_PUBLIC_BACKEND_URL: https://postiz.${DOMAIN:?DOMAIN is required}/api
+      STORAGE_PROVIDER: local
+      UPLOAD_DIRECTORY: /uploads
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+    volumes:
+      - postiz_uploads:/uploads
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1536m
+
+  command-center:
+    build:
+      context: ./command-center
+      dockerfile: Dockerfile
+    container_name: ops_command_center
+    restart: unless-stopped
+    user: "1001:1001"
+    networks:
+      - ops_network
+      - socket_proxy_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      docker-socket-proxy:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      HOSTNAME: 0.0.0.0
+      PORT: 3000
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache
+    pids_limit: 256
+    mem_limit: 1g
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: ops_caddy
+    restart: unless-stopped
+    networks:
+      - ops_network
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    pids_limit: 128
+    mem_limit: 256m

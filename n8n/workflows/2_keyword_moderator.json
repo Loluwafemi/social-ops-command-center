@@ -1,0 +1,146 @@
+{
+  "name": "2_keyword_moderator",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "tags": [{ "name": "social-ops" }, { "name": "kill-switch-aware" }],
+  "nodes": [
+    {
+      "id": "km-cron",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 5 }]
+        }
+      }
+    },
+    {
+      "id": "km-sec-check",
+      "name": "Check Security State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [380, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mode FROM security_state WHERE id = 1;"
+      }
+    },
+    {
+      "id": "km-nominal-gate",
+      "name": "Gate: Mode Is NOMINAL",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [600, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "NOMINAL",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "km-fetch-rules",
+      "name": "Fetch Active Keyword Rules",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [840, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, platform, keyword, match_type, reply_template FROM keyword_rules WHERE is_active = TRUE AND platform IN ('youtube', 'instagram', 'facebook', 'tiktok', 'x', 'ALL');"
+      }
+    },
+    {
+      "id": "km-fb-comments",
+      "name": "Fetch Facebook Page Comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 220],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://graph.facebook.com/v21.0/' + $json.post_id + '/comments?access_token=' + $json.page_access_token }}"
+      }
+    },
+    {
+      "id": "km-match-eval",
+      "name": "Evaluate EXACT or WORD_BOUNDARY Match",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 220],
+      "parameters": {
+        "jsCode": "const text = ($json.message || '').toLowerCase().trim();\nconst rule = $('Fetch Active Keyword Rules').item.json;\nlet matched = false;\nif (rule.match_type === 'EXACT') {\n  matched = text === rule.keyword;\n} else {\n  const escaped = rule.keyword.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n  matched = new RegExp(`\\\\b${escaped}\\\\b`, 'i').test(text);\n}\nreturn matched ? [{ json: { ...$json, rule_id: rule.id, reply_template: rule.reply_template } }] : [];"
+      }
+    },
+    {
+      "id": "km-dedup-insert",
+      "name": "Claim Comment Idempotency",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1520, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO processed_comments (comment_id, platform, post_id, matched_rule_id) VALUES ($1, $2, $3, $4::uuid) ON CONFLICT (comment_id) DO NOTHING RETURNING comment_id;"
+      }
+    },
+    {
+      "id": "km-post-reply",
+      "name": "Reply to Facebook Page Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1740, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://graph.facebook.com/v21.0/' + $json.comment_id + '/comments' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: $json.reply_template, access_token: $json.page_access_token }) }}"
+      }
+    },
+    {
+      "id": "km-inc-trigger",
+      "name": "Increment Rule Trigger Count",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1960, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE keyword_rules SET trigger_count = trigger_count + 1 WHERE id = $1::uuid;"
+      }
+    }
+  ],
+  "connections": {
+    "Every 5 Minutes": {
+      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+    },
+    "Check Security State": {
+      "main": [[{ "node": "Gate: Mode Is NOMINAL", "type": "main", "index": 0 }]]
+    },
+    "Gate: Mode Is NOMINAL": {
+      "main": [[{ "node": "Fetch Active Keyword Rules", "type": "main", "index": 0 }], []]
+    },
+    "Fetch Active Keyword Rules": {
+      "main": [[{ "node": "Fetch Facebook Page Comments", "type": "main", "index": 0 }]]
+    },
+    "Fetch Facebook Page Comments": {
+      "main": [[{ "node": "Evaluate EXACT or WORD_BOUNDARY Match", "type": "main", "index": 0 }]]
+    },
+    "Evaluate EXACT or WORD_BOUNDARY Match": {
+      "main": [[{ "node": "Claim Comment Idempotency", "type": "main", "index": 0 }]]
+    },
+    "Claim Comment Idempotency": {
+      "main": [[{ "node": "Reply to Facebook Page Comment", "type": "main", "index": 0 }]]
+    },
+    "Reply to Facebook Page Comment": {
+      "main": [[{ "node": "Increment Rule Trigger Count", "type": "main", "index": 0 }]]
+    }
+  }
+}

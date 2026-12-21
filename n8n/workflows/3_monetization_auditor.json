@@ -1,0 +1,153 @@
+{
+  "name": "3_monetization_auditor",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "tags": [{ "name": "social-ops" }, { "name": "kill-switch-aware" }],
+  "nodes": [
+    {
+      "id": "ma-cron",
+      "name": "Every 30 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 30 }]
+        }
+      }
+    },
+    {
+      "id": "ma-sec-check",
+      "name": "Check Security State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [380, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mode FROM security_state WHERE id = 1;"
+      }
+    },
+    {
+      "id": "ma-nominal-gate",
+      "name": "Gate: Mode Is NOMINAL",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [600, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "NOMINAL",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ma-fetch-published",
+      "name": "Fetch Published YouTube Posts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [840, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, external_post_ids FROM content_queue WHERE status = 'PUBLISHED' AND 'youtube' = ANY(platforms) ORDER BY created_at DESC LIMIT 20;"
+      }
+    },
+    {
+      "id": "ma-yt-videos",
+      "name": "YouTube videos.list Monetization Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 220],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://www.googleapis.com/youtube/v3/videos?part=status,monetizationDetails,statistics&id=' + ($json.external_post_ids?.youtube || '') }}"
+      }
+    },
+    {
+      "id": "ma-map-status",
+      "name": "Normalize Monetization Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 220],
+      "parameters": {
+        "jsCode": "const item = $json.items?.[0] || {};\nconst raw = item.monetizationDetails?.access?.allowed;\nconst status = raw === true ? 'ELIGIBLE' : raw === false ? 'INELIGIBLE' : item.status?.madeForKids ? 'LIMITED' : 'N_A';\nreturn [{ json: { post_id: item.id || 'unknown', platform: 'youtube', monetization_status: status, views: Number(item.statistics?.viewCount || 0), likes: Number(item.statistics?.likeCount || 0), comments_count: Number(item.statistics?.commentCount || 0) } }];"
+      }
+    },
+    {
+      "id": "ma-insert-metric",
+      "name": "Record Monetization Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1520, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO post_metrics (post_id, platform, views, likes, comments_count, monetization_status) VALUES ($1, $2, $3, $4, $5, $6);"
+      }
+    },
+    {
+      "id": "ma-alert-gate",
+      "name": "Gate: Limited or Ineligible",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1740, 220],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.monetization_status }}",
+              "rightValue": "ELIGIBLE",
+              "operator": { "type": "string", "operation": "notEquals" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ma-telegram-alert",
+      "name": "Send Telegram Monetization Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1960, 140],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: '[MONETIZATION_ALERT] ' + $json.platform + ' post ' + $json.post_id + ' status=' + $json.monetization_status }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 Minutes": {
+      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+    },
+    "Check Security State": {
+      "main": [[{ "node": "Gate: Mode Is NOMINAL", "type": "main", "index": 0 }]]
+    },
+    "Gate: Mode Is NOMINAL": {
+      "main": [[{ "node": "Fetch Published YouTube Posts", "type": "main", "index": 0 }], []]
+    },
+    "Fetch Published YouTube Posts": {
+      "main": [[{ "node": "YouTube videos.list Monetization Check", "type": "main", "index": 0 }]]
+    },
+    "YouTube videos.list Monetization Check": {
+      "main": [[{ "node": "Normalize Monetization Status", "type": "main", "index": 0 }]]
+    },
+    "Normalize Monetization Status": {
+      "main": [[{ "node": "Record Monetization Snapshot", "type": "main", "index": 0 }]]
+    },
+    "Record Monetization Snapshot": {
+      "main": [[{ "node": "Gate: Limited or Ineligible", "type": "main", "index": 0 }]]
+    },
+    "Gate: Limited or Ineligible": {
+      "main": [[{ "node": "Send Telegram Monetization Alert", "type": "main", "index": 0 }], []]
+    }
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "name": "4_metrics_collector",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "tags": [{ "name": "social-ops" }, { "name": "kill-switch-aware" }],
+  "nodes": [
+    {
+      "id": "mc-cron",
+      "name": "Every 60 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 1 }]
+        }
+      }
+    },
+    {
+      "id": "mc-sec-check",
+      "name": "Check Security State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [380, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mode FROM security_state WHERE id = 1;"
+      }
+    },
+    {
+      "id": "mc-nominal-gate",
+      "name": "Gate: Mode Is NOMINAL",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [600, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "NOMINAL",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "mc-fetch-channels",
+      "name": "Fetch Connected Social Channels",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [840, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, platform, postiz_integration_id FROM social_channels WHERE status = 'CONNECTED' AND platform IN ('youtube', 'instagram', 'facebook', 'tiktok', 'x');"
+      }
+    },
+    {
+      "id": "mc-postiz-analytics",
+      "name": "Postiz Fetch Analytics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 220],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.POSTIZ_API_URL + '/analytics/' + ($json.postiz_integration_id || $json.id) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "={{ $env.POSTIZ_API_KEY }}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "mc-insert-snapshot",
+      "name": "Insert Post Metrics Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1320, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO post_metrics (post_id, platform, views, likes, comments_count, replies_sent, monetization_status) VALUES ($1, $2, $3, $4, $5, $6, 'N_A');"
+      }
+    }
+  ],
+  "connections": {
+    "Every 60 Minutes": {
+      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+    },
+    "Check Security State": {
+      "main": [[{ "node": "Gate: Mode Is NOMINAL", "type": "main", "index": 0 }]]
+    },
+    "Gate: Mode Is NOMINAL": {
+      "main": [[{ "node": "Fetch Connected Social Channels", "type": "main", "index": 0 }], []]
+    },
+    "Fetch Connected Social Channels": {
+      "main": [[{ "node": "Postiz Fetch Analytics", "type": "main", "index": 0 }]]
+    },
+    "Postiz Fetch Analytics": {
+      "main": [[{ "node": "Insert Post Metrics Snapshot", "type": "main", "index": 0 }]]
+    }
+  }
+}

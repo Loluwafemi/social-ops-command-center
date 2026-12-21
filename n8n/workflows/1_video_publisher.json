@@ -1,0 +1,170 @@
+{
+  "name": "1_video_publisher",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  },
+  "tags": [{ "name": "social-ops" }, { "name": "kill-switch-aware" }],
+  "nodes": [
+    {
+      "id": "vp-cron",
+      "name": "Every 10 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 10 }]
+        }
+      }
+    },
+    {
+      "id": "vp-sec-check",
+      "name": "Check Security State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [380, 300],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT mode FROM security_state WHERE id = 1;"
+      }
+    },
+    {
+      "id": "vp-nominal-gate",
+      "name": "Gate: Mode Is NOMINAL",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [600, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "NOMINAL",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "vp-fetch-due",
+      "name": "Fetch Due Scheduled Jobs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [840, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE content_queue SET status = 'PROCESSING' WHERE id IN (SELECT id FROM content_queue WHERE status = 'SCHEDULED' AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY scheduled_at ASC NULLS FIRST LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id, title, video_url, caption, platforms, scheduled_at;"
+      }
+    },
+    {
+      "id": "vp-fetch-channels",
+      "name": "Load Connected Channels",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1060, 220],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, platform, postiz_integration_id, status FROM social_channels WHERE status = 'CONNECTED' AND platform = ANY(ARRAY['youtube','instagram','facebook','tiktok','x']::text[]);"
+      }
+    },
+    {
+      "id": "vp-upload-media",
+      "name": "Postiz Upload Media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1280, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.POSTIZ_API_URL + '/upload' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "={{ $env.POSTIZ_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "file",
+              "value": "={{ $('Fetch Due Scheduled Jobs').item.json.video_url }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "vp-create-post",
+      "name": "Postiz Create Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1500, 220],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.POSTIZ_API_URL + '/posts' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "={{ $env.POSTIZ_API_KEY }}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'now', date: new Date().toISOString(), posts: $('Fetch Due Scheduled Jobs').item.json.platforms.map(p => ({ integration: { id: p }, value: [{ content: $('Fetch Due Scheduled Jobs').item.json.caption || '', image: [{ id: $json.id, path: $json.path }] }], settings: p === 'facebook' ? { __type: 'facebook' } : { __type: p } })) }) }}"
+      }
+    },
+    {
+      "id": "vp-mark-published",
+      "name": "Mark Published",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1720, 140],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE content_queue SET status = 'PUBLISHED', external_post_ids = $2::jsonb WHERE id = $1::uuid;"
+      }
+    },
+    {
+      "id": "vp-mark-failed",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1720, 320],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE content_queue SET status = 'FAILED', error_log = $2 WHERE id = $1::uuid;"
+      }
+    }
+  ],
+  "connections": {
+    "Every 10 Minutes": {
+      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+    },
+    "Check Security State": {
+      "main": [[{ "node": "Gate: Mode Is NOMINAL", "type": "main", "index": 0 }]]
+    },
+    "Gate: Mode Is NOMINAL": {
+      "main": [[{ "node": "Fetch Due Scheduled Jobs", "type": "main", "index": 0 }], []]
+    },
+    "Fetch Due Scheduled Jobs": {
+      "main": [[{ "node": "Load Connected Channels", "type": "main", "index": 0 }]]
+    },
+    "Load Connected Channels": {
+      "main": [[{ "node": "Postiz Upload Media", "type": "main", "index": 0 }]]
+    },
+    "Postiz Upload Media": {
+      "main": [[{ "node": "Postiz Create Post", "type": "main", "index": 0 }]]
+    },
+    "Postiz Create Post": {
+      "main": [
+        [{ "node": "Mark Published", "type": "main", "index": 0 }],
+        [{ "node": "Mark Failed", "type": "main", "index": 0 }]
+      ]
+    }
+  }
+}
