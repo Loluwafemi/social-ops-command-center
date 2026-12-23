@@ -114,10 +114,6 @@ if "/var/run/docker.sock" in cc_section:
     sys.exit(1)
 PY
 pass "docker-compose.yml topology, socket-proxy isolation, and hardening flags verified"
-if [[ "${CREATED_TEMP_ENV}" == "true" && -f "${ROOT_DIR}/.env" ]]; then
-  rm -f "${ROOT_DIR}/.env"
-  CREATED_TEMP_ENV=false
-fi
 
 echo "=== 3. Validating postgres/init/01_init.sql ==="
 SQL_FILE="${ROOT_DIR}/postgres/init/01_init.sql"
@@ -197,12 +193,6 @@ if [[ -f "${CADDYFILE}" ]]; then
       fail "Caddyfile missing rate-limit directive: ${token}"
     fi
   done
-  COMPOSE_RENDERED=""
-  if [[ ${#COMPOSE_COMMAND[@]} -gt 0 ]]; then
-    COMPOSE_RENDERED="$("${COMPOSE_COMMAND[@]}" --env-file "${ROOT_DIR}/.env" config)"
-  else
-    COMPOSE_RENDERED="$(cat "${ROOT_DIR}/docker-compose.yml")"
-  fi
   if echo "${COMPOSE_RENDERED}" | grep -A12 -E '^  caddy:' | grep -qE '^[[:space:]]+image:'; then
     fail "caddy service still resolves to a bare image tag"
   fi
@@ -213,6 +203,10 @@ if [[ -f "${CADDYFILE}" ]]; then
   pass "Caddyfile routes and security headers verified"
 else
   fail "Caddyfile not found"
+fi
+if [[ "${CREATED_TEMP_ENV}" == "true" && -f "${ROOT_DIR}/.env" ]]; then
+  rm -f "${ROOT_DIR}/.env"
+  CREATED_TEMP_ENV=false
 fi
 
 echo "=== 5. Validating scripts/kill-switch.sh ==="
