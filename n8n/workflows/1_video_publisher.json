@@ -20,6 +20,18 @@
       }
     },
     {
+      "id": "vp-refresh-cron",
+      "name": "Refresh Expiring Channels Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 420],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 15 }]
+        }
+      }
+    },
+    {
       "id": "vp-sec-check",
       "name": "Check Security State",
       "type": "n8n-nodes-base.postgres",
@@ -57,6 +69,23 @@
       "parameters": {
         "operation": "executeQuery",
         "query": "UPDATE content_queue SET status = 'PROCESSING' WHERE id IN (SELECT id FROM content_queue WHERE status = 'SCHEDULED' AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY scheduled_at ASC NULLS FIRST LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id, title, video_url, caption, platforms, scheduled_at;"
+      }
+    },
+    {
+      "id": "vp-refresh-http",
+      "name": "Refresh Expiring Channel Tokens",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [840, 420],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://command-center:3000/api/channels/refresh-tokens' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        }
       }
     },
     {
@@ -145,11 +174,17 @@
     "Every 10 Minutes": {
       "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
     },
+    "Refresh Expiring Channels Schedule": {
+      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+    },
     "Check Security State": {
       "main": [[{ "node": "Gate: Mode Is NOMINAL", "type": "main", "index": 0 }]]
     },
     "Gate: Mode Is NOMINAL": {
-      "main": [[{ "node": "Fetch Due Scheduled Jobs", "type": "main", "index": 0 }], []]
+      "main": [[
+        { "node": "Fetch Due Scheduled Jobs", "type": "main", "index": 0 },
+        { "node": "Refresh Expiring Channel Tokens", "type": "main", "index": 0 }
+      ], []]
     },
     "Fetch Due Scheduled Jobs": {
       "main": [[{ "node": "Load Connected Channels", "type": "main", "index": 0 }]]

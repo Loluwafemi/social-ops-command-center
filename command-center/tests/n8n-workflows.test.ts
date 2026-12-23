@@ -91,6 +91,34 @@ describe("n8n workflow contracts (Kill-Switch aware)", () => {
     expect(raw).toContain("page_access_token");
   });
 
+  it("2_keyword_moderator has five platform branches converging on shared idempotency and trigger count", () => {
+    const wf = loadWorkflow("2_keyword_moderator.json");
+    const names = wf.nodes.map((node) => node.name);
+    for (const name of [
+      "Fetch YouTube Comment Threads",
+      "Fetch Instagram Media Comments",
+      "Fetch Facebook Page Comments",
+      "Fetch TikTok Comments",
+      "Fetch X Tweets Replies",
+    ]) {
+      expect(names).toContain(name);
+    }
+    expect(names.filter((name) => name === "Claim Comment Idempotency")).toHaveLength(1);
+    expect(names.filter((name) => name === "Increment Rule Trigger Count")).toHaveLength(1);
+
+    const switchNode = wf.nodes.find((node) => node.name === "Switch By Platform");
+    expect(switchNode).toBeDefined();
+    expect(JSON.stringify(switchNode?.parameters)).toContain("youtube");
+    expect(JSON.stringify(switchNode?.parameters)).toContain("instagram");
+    expect(JSON.stringify(switchNode?.parameters)).toContain("facebook");
+    expect(JSON.stringify(switchNode?.parameters)).toContain("tiktok");
+    expect(JSON.stringify(switchNode?.parameters)).toContain("x");
+
+    const claimTargets =
+      wf.connections["Claim Comment Idempotency"]?.main?.flat() ?? [];
+    expect(claimTargets.some((target) => target.node === "Switch Reply Platform")).toBe(true);
+  });
+
   it("3_monetization_auditor handles canonical monetization enums and Telegram alerts", () => {
     const raw = fs.readFileSync(
       path.join(WORKFLOW_DIR, "3_monetization_auditor.json"),

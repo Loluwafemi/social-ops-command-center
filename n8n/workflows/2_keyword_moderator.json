@@ -60,6 +60,46 @@
       }
     },
     {
+      "id": "km-platform-switch",
+      "name": "Switch By Platform",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [960, 220],
+      "parameters": {
+        "rules": {
+          "values": [
+            { "conditions": { "options": { "caseSensitive": true }, "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "youtube", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "youtube" },
+            { "conditions": { "options": { "caseSensitive": true }, "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "instagram", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "instagram" },
+            { "conditions": { "options": { "caseSensitive": true }, "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "facebook", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "facebook" },
+            { "conditions": { "options": { "caseSensitive": true }, "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "tiktok", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "tiktok" },
+            { "conditions": { "options": { "caseSensitive": true }, "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "x", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "x" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "km-youtube-comments",
+      "name": "Fetch YouTube Comment Threads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 80],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&allThreadsRelatedToChannelId=' + $json.post_id + '&key=' + $env.YOUTUBE_API_KEY }}"
+      }
+    },
+    {
+      "id": "km-instagram-comments",
+      "name": "Fetch Instagram Media Comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 150],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://graph.facebook.com/v21.0/' + $json.post_id + '/comments?access_token=' + $json.access_token }}"
+      }
+    },
+    {
       "id": "km-fb-comments",
       "name": "Fetch Facebook Page Comments",
       "type": "n8n-nodes-base.httpRequest",
@@ -68,6 +108,45 @@
       "parameters": {
         "method": "GET",
         "url": "={{ 'https://graph.facebook.com/v21.0/' + $json.post_id + '/comments?access_token=' + $json.page_access_token }}"
+      }
+    },
+    {
+      "id": "km-tiktok-comments",
+      "name": "Fetch TikTok Comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 290],
+      "parameters": {
+        "method": "POST",
+        "url": "https://open.tiktokapis.com/v2/video/listComments/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Authorization", "value": "={{ 'Bearer ' + $json.access_token }}" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ video_id: $json.post_id, max_count: 100 }) }}"
+      }
+    },
+    {
+      "id": "km-x-comments",
+      "name": "Fetch X Tweets Replies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 360],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api.twitter.com/2/tweets/search/recent?query=conversation_id:' + $json.post_id + '&tweet.fields=author_id,text&expansions=author_id' }}"
+      }
+    },
+    {
+      "id": "km-normalize-comment",
+      "name": "Normalize Platform Comment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 220],
+      "parameters": {
+        "jsCode": "const platform = $('Switch By Platform').item.json.platform;\nlet message = '';\nlet commentId = '';\nif (platform === 'youtube') { const item = $json.items?.[0]; message = item?.snippet?.topLevelComment?.snippet?.textDisplay || ''; commentId = item?.snippet?.topLevelComment?.id || ''; }\nelse if (platform === 'instagram' || platform === 'facebook') { message = $json.text || $json.message || ''; commentId = $json.id || $json.comment_id || ''; }\nelse if (platform === 'tiktok') { message = $json.text || ''; commentId = $json.comment_id || $json.id || ''; }\nelse if (platform === 'x') { message = $json.text || ''; commentId = $json.id || ''; }\nreturn [{ json: { ...$json, platform, message, comment_id: commentId, post_id: $json.post_id } }];"
       }
     },
     {
@@ -106,6 +185,88 @@
       }
     },
     {
+      "id": "km-reply-switch",
+      "name": "Switch Reply Platform",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1740, 220],
+      "parameters": {
+        "rules": {
+          "values": [
+            { "conditions": { "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "youtube", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "youtube" },
+            { "conditions": { "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "instagram", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "instagram" },
+            { "conditions": { "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "facebook", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "facebook" },
+            { "conditions": { "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "tiktok", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "tiktok" },
+            { "conditions": { "conditions": [{ "leftValue": "={{ $json.platform }}", "rightValue": "x", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" }, "renameOutput": true, "outputKey": "x" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "km-youtube-reply",
+      "name": "Insert YouTube Comment Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1960, 80],
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/youtube/v3/comments?part=snippet",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ snippet: { parentId: $json.comment_id, textOriginal: $json.reply_template } }) }}"
+      }
+    },
+    {
+      "id": "km-instagram-reply",
+      "name": "Reply to Instagram Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1960, 150],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://graph.facebook.com/v21.0/' + $json.comment_id + '/replies?access_token=' + $json.access_token }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: $json.reply_template }) }}"
+      }
+    },
+    {
+      "id": "km-tiktok-reply",
+      "name": "Reply to TikTok Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1960, 290],
+      "parameters": {
+        "method": "POST",
+        "url": "https://open.tiktokapis.com/v2/video/comment/reply/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Authorization", "value": "={{ 'Bearer ' + $json.access_token }}" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ comment_id: $json.comment_id, text: $json.reply_template }) }}"
+      }
+    },
+    {
+      "id": "km-x-reply",
+      "name": "Reply to X Tweet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1960, 360],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twitter.com/2/tweets",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Authorization", "value": "={{ 'Bearer ' + $json.access_token }}" }]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.reply_template, reply: { in_reply_to_tweet_id: $json.post_id } }) }}"
+      }
+    },
+    {
       "id": "km-inc-trigger",
       "name": "Increment Rule Trigger Count",
       "type": "n8n-nodes-base.postgres",
@@ -128,18 +289,63 @@
       "main": [[{ "node": "Fetch Active Keyword Rules", "type": "main", "index": 0 }], []]
     },
     "Fetch Active Keyword Rules": {
-      "main": [[{ "node": "Fetch Facebook Page Comments", "type": "main", "index": 0 }]]
+      "main": [[{ "node": "Switch By Platform", "type": "main", "index": 0 }]]
+    },
+    "Switch By Platform": {
+      "main": [
+        [{ "node": "Fetch YouTube Comment Threads", "type": "main", "index": 0 }],
+        [{ "node": "Fetch Instagram Media Comments", "type": "main", "index": 0 }],
+        [{ "node": "Fetch Facebook Page Comments", "type": "main", "index": 0 }],
+        [{ "node": "Fetch TikTok Comments", "type": "main", "index": 0 }],
+        [{ "node": "Fetch X Tweets Replies", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch YouTube Comment Threads": {
+      "main": [[{ "node": "Normalize Platform Comment", "type": "main", "index": 0 }]]
+    },
+    "Fetch Instagram Media Comments": {
+      "main": [[{ "node": "Normalize Platform Comment", "type": "main", "index": 0 }]]
     },
     "Fetch Facebook Page Comments": {
+      "main": [[{ "node": "Normalize Platform Comment", "type": "main", "index": 0 }]]
+    },
+    "Fetch TikTok Comments": {
+      "main": [[{ "node": "Normalize Platform Comment", "type": "main", "index": 0 }]]
+    },
+    "Fetch X Tweets Replies": {
+      "main": [[{ "node": "Normalize Platform Comment", "type": "main", "index": 0 }]]
+    },
+    "Normalize Platform Comment": {
       "main": [[{ "node": "Evaluate EXACT or WORD_BOUNDARY Match", "type": "main", "index": 0 }]]
     },
     "Evaluate EXACT or WORD_BOUNDARY Match": {
       "main": [[{ "node": "Claim Comment Idempotency", "type": "main", "index": 0 }]]
     },
     "Claim Comment Idempotency": {
-      "main": [[{ "node": "Reply to Facebook Page Comment", "type": "main", "index": 0 }]]
+      "main": [[{ "node": "Switch Reply Platform", "type": "main", "index": 0 }]]
+    },
+    "Switch Reply Platform": {
+      "main": [
+        [{ "node": "Insert YouTube Comment Reply", "type": "main", "index": 0 }],
+        [{ "node": "Reply to Instagram Comment", "type": "main", "index": 0 }],
+        [{ "node": "Reply to Facebook Page Comment", "type": "main", "index": 0 }],
+        [{ "node": "Reply to TikTok Comment", "type": "main", "index": 0 }],
+        [{ "node": "Reply to X Tweet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Insert YouTube Comment Reply": {
+      "main": [[{ "node": "Increment Rule Trigger Count", "type": "main", "index": 0 }]]
+    },
+    "Reply to Instagram Comment": {
+      "main": [[{ "node": "Increment Rule Trigger Count", "type": "main", "index": 0 }]]
     },
     "Reply to Facebook Page Comment": {
+      "main": [[{ "node": "Increment Rule Trigger Count", "type": "main", "index": 0 }]]
+    },
+    "Reply to TikTok Comment": {
+      "main": [[{ "node": "Increment Rule Trigger Count", "type": "main", "index": 0 }]]
+    },
+    "Reply to X Tweet": {
       "main": [[{ "node": "Increment Rule Trigger Count", "type": "main", "index": 0 }]]
     }
   }
