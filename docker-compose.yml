@@ -209,7 +209,9 @@ services:
     mem_limit: 1g
 
   caddy:
-    image: caddy:2-alpine
+    build:
+      context: ./caddy
+      dockerfile: Dockerfile
     container_name: ops_caddy
     restart: unless-stopped
     networks:

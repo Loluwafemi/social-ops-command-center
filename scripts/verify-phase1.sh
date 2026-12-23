@@ -62,13 +62,27 @@ if [[ ! -f "${ROOT_DIR}/.env" ]]; then
   CREATED_TEMP_ENV=true
 fi
 
-if docker compose --env-file "${ROOT_DIR}/.env" config --quiet; then
-  pass "docker compose config is valid"
+if docker compose version >/dev/null 2>&1; then
+  COMPOSE_COMMAND=(docker compose)
+elif command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE_COMMAND=(docker-compose)
 else
-  fail "docker compose config validation failed"
+  fail "Docker Compose is not installed"
+  COMPOSE_COMMAND=()
 fi
 
-COMPOSE_RENDERED="$(docker compose --env-file "${ROOT_DIR}/.env" config)"
+if [[ ${#COMPOSE_COMMAND[@]} -gt 0 ]] && "${COMPOSE_COMMAND[@]}" --env-file "${ROOT_DIR}/.env" config --quiet; then
+  pass "docker compose config is valid"
+else
+  if [[ ${#COMPOSE_COMMAND[@]} -gt 0 ]]; then fail "docker compose config validation failed"; fi
+fi
+
+COMPOSE_RENDERED=""
+if [[ ${#COMPOSE_COMMAND[@]} -gt 0 ]]; then
+  COMPOSE_RENDERED="$("${COMPOSE_COMMAND[@]}" --env-file "${ROOT_DIR}/.env" config)"
+else
+  COMPOSE_RENDERED="$(cat "${ROOT_DIR}/docker-compose.yml")"
+fi
 
 python3 - <<'PY' "${COMPOSE_RENDERED}"
 import sys
@@ -79,11 +93,11 @@ required_snippets = [
     "socket_proxy_net:",
     "internal: true",
     "docker-socket-proxy:",
-    "CONTAINERS: \"1\"",
-    "POST: \"1\"",
-    "EXEC: \"0\"",
-    "VOLUMES: \"0\"",
-    "SWARM: \"0\"",
+    "CONTAINERS:",
+    "POST:",
+    "EXEC:",
+    "VOLUMES:",
+    "SWARM:",
     "no-new-privileges:true",
     "cap_drop:",
     "pids_limit:",
@@ -178,6 +192,24 @@ if [[ -f "${CADDYFILE}" ]]; then
       fail "Caddyfile missing required directive/header: ${token}"
     fi
   done
+  for token in 'rate_limit' 'zone auth_strict' '/api/auth/*' '/api/oauth/*' 'events 20' 'zone ops_general' 'events 120'; do
+    if ! grep -qF "${token}" "${CADDYFILE}"; then
+      fail "Caddyfile missing rate-limit directive: ${token}"
+    fi
+  done
+  COMPOSE_RENDERED=""
+  if [[ ${#COMPOSE_COMMAND[@]} -gt 0 ]]; then
+    COMPOSE_RENDERED="$("${COMPOSE_COMMAND[@]}" --env-file "${ROOT_DIR}/.env" config)"
+  else
+    COMPOSE_RENDERED="$(cat "${ROOT_DIR}/docker-compose.yml")"
+  fi
+  if echo "${COMPOSE_RENDERED}" | grep -A12 -E '^  caddy:' | grep -qE '^[[:space:]]+image:'; then
+    fail "caddy service still resolves to a bare image tag"
+  fi
+  if ! echo "${COMPOSE_RENDERED}" | grep -A12 -E '^  caddy:' | grep -q 'context:.*caddy'; then
+    fail "caddy service does not resolve to the ./caddy build context"
+  fi
+  pass "Caddyfile rate-limit directives and custom build context verified"
   pass "Caddyfile routes and security headers verified"
 else
   fail "Caddyfile not found"

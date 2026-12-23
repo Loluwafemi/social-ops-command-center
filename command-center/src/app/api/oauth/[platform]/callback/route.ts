@@ -3,7 +3,11 @@ import { requireAdminApi } from "@/lib/api-guards";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { query } from "@/lib/db";
 import { getOAuthCallbackUrl } from "@/lib/help-content";
-import { isSocialPlatform, OAUTH_PROVIDERS } from "@/lib/oauth-providers";
+import {
+  fetchProviderProfile,
+  isSocialPlatform,
+  OAUTH_PROVIDERS,
+} from "@/lib/oauth-providers";
 import { consumeOAuthState } from "@/lib/redis";
 
 export async function GET(
@@ -125,22 +129,104 @@ export async function GET(
     ? tokenJson.scope.split(/[\s,]+/).filter(Boolean)
     : spec.scopes;
 
-  await query(
+  let profile;
+  try {
+    profile = await fetchProviderProfile(platform, tokenJson.access_token);
+  } catch (error) {
+    console.error(`Failed to fetch ${platform} OAuth profile`, error);
+  }
+
+  const accountName = profile?.accountName || `${spec.label} Account`;
+  const accountHandle = profile?.accountHandle || statePayload.userEmail;
+  const avatarUrl = profile?.avatarUrl || null;
+
+  const channelRes = await query<{ id: string }>(
     `INSERT INTO social_channels (
-       platform, account_name, account_handle, access_token_enc,
+       platform, account_name, account_handle, avatar_url, access_token_enc,
        refresh_token_enc, scopes, status, expires_at, updated_at
      )
-     VALUES ($1, $2, $3, $4, $5, $6, 'CONNECTED', $7, NOW())`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'CONNECTED', $8, NOW())
+     RETURNING id`,
     [
       platform,
-      `${spec.label} Account`,
-      statePayload.userEmail,
+      accountName,
+      accountHandle,
+      avatarUrl,
       accessTokenEnc,
       refreshTokenEnc,
       scopes,
       expiresAt,
     ]
   );
+
+  let postizIntegrationId: string | null = null;
+  try {
+    const postizKeyRes = await query<{
+      client_id_enc: string | null;
+      client_secret_enc: string | null;
+    }>(
+      `SELECT client_id_enc, client_secret_enc
+       FROM provider_configs
+       WHERE provider = 'postiz'`
+    );
+    const postizKeyRow = postizKeyRes.rows[0];
+    let postizApiKey =
+      process.env.POSTIZ_API_KEY ||
+      "";
+    if (postizKeyRow?.client_secret_enc) {
+      postizApiKey = decryptSecret(postizKeyRow.client_secret_enc);
+    } else if (postizKeyRow?.client_id_enc) {
+      postizApiKey = decryptSecret(postizKeyRow.client_id_enc);
+    }
+
+    const postizBaseUrl =
+      process.env.POSTIZ_API_URL ||
+      "http://postiz:4200/api/public/v1";
+    if (postizApiKey) {
+      const integrationRes = await fetch(
+        `${postizBaseUrl.replace(/\/$/, "")}/integrations`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: postizApiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            platform,
+            name: accountName,
+            username: accountHandle,
+            avatarUrl,
+            accessToken: tokenJson.access_token,
+            refreshToken: tokenJson.refresh_token || null,
+            expiresAt: expiresAt?.toISOString() || null,
+          }),
+          signal: AbortSignal.timeout(10_000),
+        }
+      );
+      if (integrationRes.ok) {
+        const integrationJson = (await integrationRes.json()) as {
+          id?: string;
+          integration?: { id?: string };
+          data?: { id?: string };
+        };
+        postizIntegrationId =
+          integrationJson.id ||
+          integrationJson.integration?.id ||
+          integrationJson.data?.id ||
+          null;
+        if (postizIntegrationId && channelRes.rows[0]?.id) {
+          await query(
+            `UPDATE social_channels
+             SET postiz_integration_id = $2, updated_at = NOW()
+             WHERE id = $1`,
+            [channelRes.rows[0].id, postizIntegrationId]
+          );
+        }
+      }
+    }
+  } catch (error) {
+    console.error("Failed to create Postiz integration", error);
+  }
 
   return NextResponse.redirect(
     new URL(`/channels?connected=${platform}`, url.origin)
