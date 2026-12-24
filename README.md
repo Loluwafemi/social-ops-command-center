@@ -1,4 +1,56 @@
-# <img src="assets/social-ops-logo.svg" alt="Social Ops logo" width="40" /> Social Ops Command Center
+<p align="center">
+  <img src="assets/social-ops-logo.svg" alt="Social Ops Command Center logo" width="96" />
+</p>
+
+<h1 align="center">Social Ops Command Center</h1>
+
+<p align="center">
+  <b>A self-hosted control plane for scheduling, moderating, and safeguarding social media operations across five platforms — with a 3-tier kill switch built in.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Loluwafemi/social-ops-command-center/actions/workflows/ci.yml">
+    <img src="https://github.com/Loluwafemi/social-ops-command-center/actions/workflows/ci.yml/badge.svg" alt="CI status" />
+  </a>
+  <img src="https://img.shields.io/badge/tests-49%20passing-brightgreen" alt="Tests: 49 passing" />
+  <img src="https://img.shields.io/badge/Next.js-15.1-black?logo=next.js&logoColor=white" alt="Next.js 15.1" />
+  <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.7" />
+  <img src="https://img.shields.io/badge/Node-22%2B-339933?logo=node.js&logoColor=white" alt="Node 22+" />
+  <img src="https://img.shields.io/badge/PostgreSQL-16-336791?logo=postgresql&logoColor=white" alt="PostgreSQL 16" />
+  <img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose" />
+  <img src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white" alt="n8n workflows" />
+</p>
+
+<p align="center">
+  <a href="#project-at-a-glance">Project at a Glance</a> •
+  <a href="#architecture">Architecture</a> •
+  <a href="#initial-setup">Initial Setup</a> •
+  <a href="#importing-n8n-workflows">Workflows</a> •
+  <a href="#kill-switch">Kill Switch</a> •
+  <a href="#testing">Testing</a> •
+  <a href="#api-surface">API</a> •
+  <a href="#security-and-operational-notes">Security</a>
+</p>
+
+---
+
+## Project at a Glance
+
+| Metric | Value |
+| :-- | :-- |
+| Social platforms supported | **5** — YouTube, TikTok, Instagram, Facebook Pages, X |
+| PostgreSQL tables (`ops_db`) | **9**, fully constrained with enums, FKs, and indexes |
+| n8n automation workflows | **4**, every one gated behind `security_state.mode = NOMINAL` |
+| API routes | **13**, all session- or break-glass-token authenticated |
+| Automated test suites | **11** (Vitest) |
+| Automated tests | **49** passing |
+| Docker services | **7**, split across **2** isolated bridge networks |
+| Kill-switch modes | **3** — `NOMINAL` / `CONTAINMENT` / `LOCKDOWN` |
+| Secret encryption | **AES-256-GCM** for every provider credential and channel token stored in PostgreSQL |
+
+> Counts above reflect the current `main` branch. Platform/API/test counts are computed directly from the source tree; re-verify after large changes.
+
+## Overview
 
 Social Ops Command Center is a Docker-based control plane for scheduling social
 video releases, moderating comments, collecting post metrics, monitoring
@@ -6,18 +58,53 @@ monetization status, and applying an operational kill switch.
 
 The stack combines:
 
-- **Command Center**: Next.js 15 application and authenticated API
-- **PostgreSQL 16**: application, n8n, and Postiz databases
-- **Redis 7**: Postiz state and session-revocation state
-- **n8n**: scheduled publishing, moderation, monetization, and metrics jobs
-- **Postiz**: social publishing bridge
-- **Caddy**: automatic HTTPS and reverse proxy
-- **Docker socket proxy**: narrowly scoped Docker control for the kill switch
+- **Command Center** — Next.js 15 application and authenticated API
+- **PostgreSQL 16** — application, n8n, and Postiz databases
+- **Redis 7** — Postiz state and session-revocation state
+- **n8n** — scheduled publishing, moderation, monetization, and metrics jobs
+- **Postiz** — social publishing bridge
+- **Caddy** — automatic HTTPS and reverse proxy
+- **Docker socket proxy** — narrowly scoped Docker control for the kill switch
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Internet((Internet)) -->|"80 / 443"| Caddy
+
+    subgraph ops_network["ops_network (bridge)"]
+        Caddy["caddy<br/>TLS + reverse proxy"]
+        CC["command-center<br/>Next.js 15"]
+        PG[("postgres<br/>ops_db · n8n_db · postiz_db")]
+        RD[("redis")]
+        N8N["n8n<br/>workflows"]
+        PZ["postiz<br/>publishing bridge"]
+    end
+
+    subgraph socket_proxy_net["socket_proxy_net (internal only)"]
+        DSP["docker-socket-proxy<br/>CONTAINERS=1 POST=1 EXEC=0"]
+    end
+
+    Caddy --> CC
+    Caddy --> N8N
+    Caddy --> PZ
+    CC --> PG
+    CC --> RD
+    N8N --> PG
+    PZ --> PG
+    PZ --> RD
+    CC <-->|"kill-switch container control"| DSP
+```
+
+`command-center` is the only service joined to both networks, and it never
+mounts `/var/run/docker.sock` directly — all container control for the kill
+switch is brokered through `docker-socket-proxy`, which is reachable only on
+the internal-only `socket_proxy_net`.
 
 ## Public Services
 
 | Service | Hostname |
-| --- | --- |
+| :-- | :-- |
 | Command Center | `https://ops.<DOMAIN>` |
 | n8n | `https://n8n.<DOMAIN>` |
 | Postiz | `https://postiz.<DOMAIN>` |
@@ -34,7 +121,8 @@ n8n/workflows/        Four importable n8n workflow JSON files
 postgres/init/        Shared database bootstrap SQL
 scripts/              Deployment verification and break-glass kill-switch CLI
 docs/                 Operations and hardening runbook
-Caddyfile             Public HTTPS routes and security headers
+caddy/                Custom Caddy build (xcaddy + caddy-ratelimit)
+Caddyfile             Public HTTPS routes, security headers, rate limits
 docker-compose.yml    Complete hardened service topology
 .env.example          Canonical environment template
 ```
@@ -116,14 +204,17 @@ the n8n PostgreSQL nodes, and import:
 - `n8n/workflows/3_monetization_auditor.json`
 - `n8n/workflows/4_metrics_collector.json`
 
+Each workflow ships with inline sticky-note documentation and per-node notes
+describing its contract, so the canvas is self-explanatory once imported.
+
 Bind the PostgreSQL credential to every workflow and activate the workflows only
 after Postiz, social channels, and provider credentials have been configured.
 The workflows run in UTC on the following schedules:
 
 | Workflow | Schedule | Function |
-| --- | --- | --- |
-| Video publisher | Every 10 minutes | Claims due jobs, uploads media to Postiz, creates posts, and records success/failure |
-| Keyword moderator | Every 5 minutes | Evaluates active keyword rules and deduplicates comment replies |
+| :-- | :-- | :-- |
+| Video publisher | Every 10 minutes | Claims due jobs, uploads media to Postiz, creates posts, records success/failure, and refreshes expiring channel tokens on a 15-minute cadence |
+| Keyword moderator | Every 5 minutes | Fetches comments across all 5 platforms, evaluates active keyword rules, and deduplicates replies through a shared idempotency check |
 | Monetization auditor | Every 30 minutes | Checks YouTube monetization state and sends Telegram alerts |
 | Metrics collector | Every 60 minutes | Reads connected-channel analytics and inserts metric snapshots |
 
@@ -135,12 +226,13 @@ mode is `NOMINAL`.
 Sign in at `https://ops.<DOMAIN>` with an email in `ALLOWED_ADMIN_EMAILS`.
 The main pages are:
 
-- `/` — operational KPI totals and recent metrics
-- `/queue` — create, schedule, inspect, and delete publishing jobs
-- `/moderation` — create, enable, disable, and delete keyword reply rules
-- `/channels` — configure OAuth applications and connect/disconnect channels
-- `/settings` — service health, Postiz/Telegram settings, onboarding reset,
-  security audit log, and kill switch controls
+| Route | Purpose |
+| :-- | :-- |
+| `/` | Operational KPI totals and recent metrics |
+| `/queue` | Create, schedule, inspect, and delete publishing jobs |
+| `/moderation` | Create, enable, disable, and delete keyword reply rules |
+| `/channels` | Configure OAuth applications and connect/disconnect channels |
+| `/settings` | Service health, Postiz/Telegram settings, onboarding reset, security audit log, and kill switch controls |
 
 ### Publishing Queue
 
@@ -167,7 +259,11 @@ The moderator workflow records processed comments for idempotency.
 
 YouTube, TikTok, Instagram, Facebook, and X support OAuth configuration from
 `/channels`. OAuth callback URLs are generated for the current Command Center
-origin. Provider-specific requirements are documented in the channel UI.
+origin. On connect, the callback enriches each channel record with the real
+account name, handle, and avatar from the provider's own profile endpoint
+(falling back gracefully if that call fails), and registers the channel as a
+Postiz integration. Provider-specific requirements are documented in the
+channel UI.
 
 Provider client credentials, extra configuration, Postiz keys, Telegram
 configuration, and channel access/refresh tokens are encrypted with
@@ -201,7 +297,7 @@ n8n:
 ### Required Infrastructure Variables
 
 | Variable | Purpose |
-| --- | --- |
+| :-- | :-- |
 | `DOMAIN` | Base domain; creates `ops`, `n8n`, and `postiz` subdomains |
 | `POSTGRES_*` | Shared PostgreSQL bootstrap credentials and database names |
 | `DATABASE_URL` | Command Center connection to `ops_db` |
@@ -210,7 +306,7 @@ n8n:
 ### Authentication and Encryption
 
 | Variable | Purpose |
-| --- | --- |
+| :-- | :-- |
 | `AUTH_SECRET` | Auth.js signing/encryption secret |
 | `AUTH_URL` | Canonical public Command Center URL |
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID |
@@ -221,7 +317,7 @@ n8n:
 ### Integration and Incident Variables
 
 | Variable | Purpose |
-| --- | --- |
+| :-- | :-- |
 | `POSTIZ_API_URL` | Postiz public API base URL |
 | `POSTIZ_API_KEY` | Postiz API key used by workflows |
 | `N8N_ENCRYPTION_KEY` | n8n credential encryption key |
@@ -239,7 +335,7 @@ Do not commit `.env`. It is excluded by `.gitignore`.
 The kill switch has three modes:
 
 | Mode | Outbound mutations | n8n | Postiz | Sessions |
-| --- | --- | --- | --- | --- |
+| :-- | :-- | :-- | :-- | :-- |
 | `NOMINAL` | Allowed | Running | Running | Normal |
 | `CONTAINMENT` | Blocked | Stopped | Running | Normal |
 | `LOCKDOWN` | Blocked | Stopped | Stopped | Revoked |
@@ -294,20 +390,25 @@ regression tests, type checking, and a production build:
 ./scripts/verify-all.sh
 ```
 
-Vitest coverage includes:
+Vitest coverage (**49 tests** across **11 suites**) includes:
 
-- API operations and authorization behavior
-- API security and secret handling
-- Auth allowlisting and session revocation
-- AES-256-GCM encryption
-- Kill-switch transitions
-- SSRF URL validation
-- n8n workflow contracts and kill-switch gates
-- Help content and security regressions
+| Suite | Covers |
+| :-- | :-- |
+| `api-operations` | Queue/moderation API behavior and authorization |
+| `api-security-and-secrets` | Zero plaintext secret leakage in API responses |
+| `auth-guards` | Admin allowlist enforcement and session guards |
+| `crypto` | AES-256-GCM round-trip and tamper rejection |
+| `help-content` | Guide/help content filtering |
+| `kill-switch` | `NOMINAL` / `CONTAINMENT` / `LOCKDOWN` state transitions |
+| `n8n-workflows` | Kill-switch gates, platform branches, and shared idempotency across all 4 workflows |
+| `oauth-callback-identity` | Real profile enrichment and Postiz integration linkage per platform, with fallback on failure |
+| `security-regression` | End-to-end security invariants |
+| `ssrf` | RFC1918 / loopback / link-local / metadata-IP blocking |
+| `token-refresh` | Successful refresh, `EXPIRED` fallback, and `NOMINAL`-only access control |
 
 Phase 1 verification also validates `.env.example`, Docker Compose, PostgreSQL
-bootstrap SQL, Caddy routes, and the kill-switch CLI. It creates a temporary
-`.env` when one is absent and removes it on exit.
+bootstrap SQL, Caddy routes and rate-limit directives, and the kill-switch CLI.
+It creates a temporary `.env` when one is absent and removes it on exit.
 
 ## Local Development
 
@@ -337,14 +438,15 @@ All application APIs except Auth.js and the break-glass kill-switch route requir
 an allowlisted authenticated session unless explicitly noted.
 
 | Route | Methods | Purpose |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | `/api/auth/*` | Auth.js | Google sign-in/sign-out/session handlers |
 | `/api/queue` | GET, POST, PATCH, DELETE | Publishing queue |
 | `/api/moderation` | GET, POST, PATCH, DELETE | Keyword moderation rules |
 | `/api/channels` | GET, DELETE | Connected social channel inventory |
+| `/api/channels/refresh-tokens` | POST | `NOMINAL`-only refresh of channels with a near-expiry token |
 | `/api/provider-configs` | GET, PUT, DELETE | Encrypted provider credentials |
 | `/api/oauth/<platform>/start` | GET | Begin provider OAuth flow |
-| `/api/oauth/<platform>/callback` | GET | Complete provider OAuth flow |
+| `/api/oauth/<platform>/callback` | GET | Complete provider OAuth flow, enrich identity, link Postiz |
 | `/api/metrics` | GET | Post telemetry and KPI totals |
 | `/api/health/services` | GET | PostgreSQL, Redis, n8n, and Postiz health |
 | `/api/user-preferences` | GET, PUT | Guide/onboarding preferences |
@@ -391,13 +493,16 @@ in [`docs/OPERATIONS_AND_HARDENING_RUNBOOK.md`](docs/OPERATIONS_AND_HARDENING_RU
 - Postiz and n8n credentials are sensitive infrastructure configuration.
   Rotate `JWT_SECRET`, `N8N_ENCRYPTION_KEY`, API keys, and OAuth secrets through
   a controlled maintenance window.
-- Caddy and the application provide security headers and TLS; keep Caddy, Docker
-  images, npm dependencies, and host OS packages patched.
+- Caddy (built with `caddy-ratelimit`) and the application provide security
+  headers, TLS, and per-route rate limiting; keep Caddy, Docker images, npm
+  dependencies, and host OS packages patched.
 - Lockdown stops only `ops_n8n` and `ops_postiz` through Docker control. It does
   not stop PostgreSQL, Redis, Caddy, or Command Center.
 - Before production use, confirm provider-specific scopes, app review status,
   token refresh behavior, and the real workflow payloads against the APIs of
   YouTube, Meta, TikTok, X, Postiz, and n8n.
+
+---
 
 <p align="center">
   <img src="assets/social-ops-logo.svg" alt="Social Ops Command Center logo" width="180" />
