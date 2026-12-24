@@ -68,6 +68,13 @@ The stack combines:
 
 ## Architecture
 
+<p align="center">
+  <img src="assets/architecture-diagram.svg" alt="Animated architecture diagram: traffic flows from the Internet through Caddy to command-center, n8n, and Postiz inside ops_network, with command-center bridging to docker-socket-proxy on the isolated socket_proxy_net" width="100%" />
+</p>
+
+<details>
+<summary>View as a static Mermaid diagram (source)</summary>
+
 ```mermaid
 flowchart LR
     Internet((Internet)) -->|"80 / 443"| Caddy
@@ -95,6 +102,8 @@ flowchart LR
     PZ --> RD
     CC <-->|"kill-switch container control"| DSP
 ```
+
+</details>
 
 `command-center` is the only service joined to both networks, and it never
 mounts `/var/run/docker.sock` directly — all container control for the kill
