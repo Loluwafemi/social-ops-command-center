@@ -5,149 +5,294 @@
     "executionOrder": "v1",
     "timezone": "UTC"
   },
-  "tags": [{ "name": "social-ops" }, { "name": "kill-switch-aware" }],
+  "tags": [
+    {
+      "name": "social-ops"
+    },
+    {
+      "name": "kill-switch-aware"
+    }
+  ],
   "nodes": [
+    {
+      "id": "note-ma-overview",
+      "name": "Note: note-ma-overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        40
+      ],
+      "parameters": {
+        "content": "## 3_monetization_auditor\nAudits recently-published YouTube videos' monetization status every 30 minutes, logs a post_metrics snapshot, and alerts Telegram when status is anything other than ELIGIBLE.",
+        "height": 200,
+        "width": 560,
+        "color": 6
+      }
+    },
     {
       "id": "ma-cron",
       "name": "Every 30 Minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [160, 300],
+      "position": [
+        160,
+        300
+      ],
       "parameters": {
         "rule": {
-          "interval": [{ "field": "minutes", "minutesInterval": 30 }]
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
         }
-      }
+      },
+      "notes": "Every 30 minutes. YouTube-only: it's the sole platform that\nexposes monetization status via public API \u2014 IG/FB/TikTok/X\nare always N_A per 04_HELP_CONTENT_SEED.md.",
+      "notesInFlow": true
     },
     {
       "id": "ma-sec-check",
       "name": "Check Security State",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [380, 300],
+      "position": [
+        380,
+        300
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "SELECT mode FROM security_state WHERE id = 1;"
-      }
+      },
+      "notes": "Kill-switch read, same contract as every other workflow.",
+      "notesInFlow": true
     },
     {
       "id": "ma-nominal-gate",
       "name": "Gate: Mode Is NOMINAL",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [600, 300],
+      "position": [
+        600,
+        300
+      ],
       "parameters": {
         "conditions": {
           "conditions": [
             {
               "leftValue": "={{ $json.mode }}",
               "rightValue": "NOMINAL",
-              "operator": { "type": "string", "operation": "equals" }
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
             }
           ]
         }
-      }
+      },
+      "notes": "False branch empty: halts immediately outside NOMINAL.",
+      "notesInFlow": true
     },
     {
       "id": "ma-fetch-published",
       "name": "Fetch Published YouTube Posts",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [840, 220],
+      "position": [
+        840,
+        220
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "SELECT id, external_post_ids FROM content_queue WHERE status = 'PUBLISHED' AND 'youtube' = ANY(platforms) ORDER BY created_at DESC LIMIT 20;"
-      }
+      },
+      "notes": "Rolling audit of only the last 20 PUBLISHED rows with a\nyoutube entry in platforms \u2014 keeps quota usage bounded.",
+      "notesInFlow": true
     },
     {
       "id": "ma-yt-videos",
       "name": "YouTube videos.list Monetization Check",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1080, 220],
+      "position": [
+        1080,
+        220
+      ],
       "parameters": {
         "method": "GET",
         "url": "={{ 'https://www.googleapis.com/youtube/v3/videos?part=status,monetizationDetails,statistics&id=' + ($json.external_post_ids?.youtube || '') }}"
-      }
+      },
+      "notes": "videos.list(part=status,monetizationDetails,statistics).\nCounts against the 10,000 units/day YouTube Data API quota \u2014\nwatch this if you shorten the polling interval.",
+      "notesInFlow": true
     },
     {
       "id": "ma-map-status",
       "name": "Normalize Monetization Status",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1300, 220],
+      "position": [
+        1300,
+        220
+      ],
       "parameters": {
         "jsCode": "const item = $json.items?.[0] || {};\nconst raw = item.monetizationDetails?.access?.allowed;\nconst status = raw === true ? 'ELIGIBLE' : raw === false ? 'INELIGIBLE' : item.status?.madeForKids ? 'LIMITED' : 'N_A';\nreturn [{ json: { post_id: item.id || 'unknown', platform: 'youtube', monetization_status: status, views: Number(item.statistics?.viewCount || 0), likes: Number(item.statistics?.likeCount || 0), comments_count: Number(item.statistics?.commentCount || 0) } }];"
-      }
+      },
+      "notes": "Maps monetizationDetails.access.allowed to the canonical\nenum (ELIGIBLE | LIMITED | INELIGIBLE | N_A). madeForKids\nvideos are treated as LIMITED (COPPA ad restrictions).",
+      "notesInFlow": true
     },
     {
       "id": "ma-insert-metric",
       "name": "Record Monetization Snapshot",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1520, 220],
+      "position": [
+        1520,
+        220
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "INSERT INTO post_metrics (post_id, platform, views, likes, comments_count, monetization_status) VALUES ($1, $2, $3, $4, $5, $6);"
-      }
+      },
+      "notes": "Appends a new post_metrics row every run \u2014 this table is an\nappend-only time series, not an upsert, so status drift over\ntime can be charted.",
+      "notesInFlow": true
     },
     {
       "id": "ma-alert-gate",
       "name": "Gate: Limited or Ineligible",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [1740, 220],
+      "position": [
+        1740,
+        220
+      ],
       "parameters": {
         "conditions": {
           "conditions": [
             {
               "leftValue": "={{ $json.monetization_status }}",
               "rightValue": "ELIGIBLE",
-              "operator": { "type": "string", "operation": "notEquals" }
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
             }
           ]
         }
-      }
+      },
+      "notes": "Only fires for status != ELIGIBLE, so healthy videos never\ngenerate alert noise.",
+      "notesInFlow": true
     },
     {
       "id": "ma-telegram-alert",
       "name": "Send Telegram Monetization Alert",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1960, 140],
+      "position": [
+        1960,
+        140
+      ],
       "parameters": {
         "method": "POST",
         "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/sendMessage' }}",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_CHAT_ID, text: '[MONETIZATION_ALERT] ' + $json.platform + ' post ' + $json.post_id + ' status=' + $json.monetization_status }) }}"
-      }
+      },
+      "notes": "Uses TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID. These are\noptional per 00_PROJECT_MEMORY_MAP.md \u2014 if unset, this node\nfails harmlessly and no alert is sent.",
+      "notesInFlow": true
     }
   ],
   "connections": {
     "Every 30 Minutes": {
-      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Check Security State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Check Security State": {
-      "main": [[{ "node": "Gate: Mode Is NOMINAL", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Gate: Mode Is NOMINAL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Gate: Mode Is NOMINAL": {
-      "main": [[{ "node": "Fetch Published YouTube Posts", "type": "main", "index": 0 }], []]
+      "main": [
+        [
+          {
+            "node": "Fetch Published YouTube Posts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
     },
     "Fetch Published YouTube Posts": {
-      "main": [[{ "node": "YouTube videos.list Monetization Check", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "YouTube videos.list Monetization Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "YouTube videos.list Monetization Check": {
-      "main": [[{ "node": "Normalize Monetization Status", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Normalize Monetization Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Normalize Monetization Status": {
-      "main": [[{ "node": "Record Monetization Snapshot", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Record Monetization Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Record Monetization Snapshot": {
-      "main": [[{ "node": "Gate: Limited or Ineligible", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Gate: Limited or Ineligible",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Gate: Limited or Ineligible": {
-      "main": [[{ "node": "Send Telegram Monetization Alert", "type": "main", "index": 0 }], []]
+      "main": [
+        [
+          {
+            "node": "Send Telegram Monetization Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
     }
   }
 }

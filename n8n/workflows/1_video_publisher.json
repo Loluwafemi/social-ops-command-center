@@ -5,113 +5,225 @@
     "executionOrder": "v1",
     "timezone": "UTC"
   },
-  "tags": [{ "name": "social-ops" }, { "name": "kill-switch-aware" }],
+  "tags": [
+    {
+      "name": "social-ops"
+    },
+    {
+      "name": "kill-switch-aware"
+    }
+  ],
   "nodes": [
+    {
+      "id": "note-vp-overview",
+      "name": "Note: note-vp-overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        40
+      ],
+      "parameters": {
+        "content": "## 1_video_publisher\nPublishes due `content_queue` rows across 5 platforms via Postiz, and refreshes expiring OAuth tokens on an independent cadence.\n\nEvery external call is gated behind `security_state.mode = NOMINAL` \u2014 see 00_PROJECT_MEMORY_MAP.md Section 4.",
+        "height": 220,
+        "width": 560,
+        "color": 6
+      }
+    },
+    {
+      "id": "note-vp-publish-chain",
+      "name": "Note: note-vp-publish-chain",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        800,
+        60
+      ],
+      "parameters": {
+        "content": "## Publish chain\nClaim -> load channels -> upload media -> create post -> mark PUBLISHED/FAILED.\nSKIP LOCKED makes this safe to run with overlapping executions.",
+        "height": 130,
+        "width": 760,
+        "color": 4
+      }
+    },
+    {
+      "id": "note-vp-refresh-chain",
+      "name": "Note: note-vp-refresh-chain",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        800,
+        480
+      ],
+      "parameters": {
+        "content": "## Token refresh chain\nRuns independently of publishing. Delegates the actual refresh logic to lib/token-refresh.ts via the API route (no refresh logic duplicated in n8n).",
+        "height": 120,
+        "width": 400,
+        "color": 4
+      }
+    },
     {
       "id": "vp-cron",
       "name": "Every 10 Minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [160, 300],
+      "position": [
+        160,
+        300
+      ],
       "parameters": {
         "rule": {
-          "interval": [{ "field": "minutes", "minutesInterval": 10 }]
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
         }
-      }
+      },
+      "notes": "Primary polling trigger. Runs every 10 minutes to catch any\ncontent_queue rows whose scheduled_at has arrived, matching the\n'publishes within 10 minutes' promise in 04_HELP_CONTENT_SEED.md.",
+      "notesInFlow": true
     },
     {
       "id": "vp-refresh-cron",
       "name": "Refresh Expiring Channels Schedule",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [160, 420],
+      "position": [
+        160,
+        420
+      ],
       "parameters": {
         "rule": {
-          "interval": [{ "field": "minutes", "minutesInterval": 15 }]
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
         }
-      }
+      },
+      "notes": "Separate 15-min cadence for token refresh so a slow publish\nrun never delays it, and vice versa. Independent trigger ->\nindependent failure domain.",
+      "notesInFlow": true
     },
     {
       "id": "vp-sec-check",
       "name": "Check Security State",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [380, 300],
+      "position": [
+        380,
+        300
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "SELECT mode FROM security_state WHERE id = 1;"
-      }
+      },
+      "notes": "Reads the live kill-switch row (security_state, PK=1).\nMUST run before any mutation/external call in every workflow\n(00_PROJECT_MEMORY_MAP.md Section 4).",
+      "notesInFlow": true
     },
     {
       "id": "vp-nominal-gate",
       "name": "Gate: Mode Is NOMINAL",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [600, 300],
+      "position": [
+        600,
+        300
+      ],
       "parameters": {
         "conditions": {
           "conditions": [
             {
               "leftValue": "={{ $json.mode }}",
               "rightValue": "NOMINAL",
-              "operator": { "type": "string", "operation": "equals" }
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
             }
           ]
         }
-      }
+      },
+      "notes": "Hard stop. False branch is left EMPTY so execution halts\nimmediately when mode is CONTAINMENT or LOCKDOWN. Never wire\nanything to this node's false output.",
+      "notesInFlow": true
     },
     {
       "id": "vp-fetch-due",
       "name": "Fetch Due Scheduled Jobs",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [840, 220],
+      "position": [
+        840,
+        220
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "UPDATE content_queue SET status = 'PROCESSING' WHERE id IN (SELECT id FROM content_queue WHERE status = 'SCHEDULED' AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY scheduled_at ASC NULLS FIRST LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id, title, video_url, caption, platforms, scheduled_at;"
-      }
+      },
+      "notes": "Atomically claims up to 5 due jobs using\nFOR UPDATE SKIP LOCKED so concurrent/overlapping executions\ncan never double-publish the same row.",
+      "notesInFlow": true
     },
     {
       "id": "vp-refresh-http",
       "name": "Refresh Expiring Channel Tokens",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [840, 420],
+      "position": [
+        840,
+        420
+      ],
       "parameters": {
         "method": "POST",
         "url": "={{ 'http://command-center:3000/api/channels/refresh-tokens' }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Content-Type", "value": "application/json" }
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
           ]
         }
-      }
+      },
+      "notes": "Calls the app's own POST /api/channels/refresh-tokens.\nThat route independently re-checks NOMINAL mode server-side\n(defense in depth, not reliance on this workflow's gate alone).",
+      "notesInFlow": true
     },
     {
       "id": "vp-fetch-channels",
       "name": "Load Connected Channels",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1060, 220],
+      "position": [
+        1060,
+        220
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "SELECT id, platform, postiz_integration_id, status FROM social_channels WHERE status = 'CONNECTED' AND platform = ANY(ARRAY['youtube','instagram','facebook','tiktok','x']::text[]);"
-      }
+      },
+      "notes": "Only loads channels with status = CONNECTED.\nEXPIRED / DISCONNECTED / MISSING_SCOPES channels are silently\nskipped, never force-published to.",
+      "notesInFlow": true
     },
     {
       "id": "vp-upload-media",
       "name": "Postiz Upload Media",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1280, 220],
+      "position": [
+        1280,
+        220
+      ],
       "parameters": {
         "method": "POST",
         "url": "={{ $env.POSTIZ_API_URL + '/upload' }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "={{ $env.POSTIZ_API_KEY }}" }
+            {
+              "name": "Authorization",
+              "value": "={{ $env.POSTIZ_API_KEY }}"
+            }
           ]
         },
         "sendBody": true,
@@ -124,81 +236,175 @@
             }
           ]
         }
-      }
+      },
+      "notes": "Postiz publish contract step 1 of 2: upload the raw video,\nreceive back { id, path } used by the next node.",
+      "notesInFlow": true
     },
     {
       "id": "vp-create-post",
       "name": "Postiz Create Post",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [1500, 220],
+      "position": [
+        1500,
+        220
+      ],
       "parameters": {
         "method": "POST",
         "url": "={{ $env.POSTIZ_API_URL + '/posts' }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "Authorization", "value": "={{ $env.POSTIZ_API_KEY }}" },
-            { "name": "Content-Type", "value": "application/json" }
+            {
+              "name": "Authorization",
+              "value": "={{ $env.POSTIZ_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
           ]
         },
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ type: 'now', date: new Date().toISOString(), posts: $('Fetch Due Scheduled Jobs').item.json.platforms.map(p => ({ integration: { id: p }, value: [{ content: $('Fetch Due Scheduled Jobs').item.json.caption || '', image: [{ id: $json.id, path: $json.path }] }], settings: p === 'facebook' ? { __type: 'facebook' } : { __type: p } })) }) }}"
-      }
+      },
+      "notes": "Postiz publish contract step 2 of 2. Facebook Pages require\nthe literal settings key \"__type\": \"facebook\"\n(03_API_AND_OAUTH_CONTRACTS.md Section 1).",
+      "notesInFlow": true
     },
     {
       "id": "vp-mark-published",
       "name": "Mark Published",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1720, 140],
+      "position": [
+        1720,
+        140
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "UPDATE content_queue SET status = 'PUBLISHED', external_post_ids = $2::jsonb WHERE id = $1::uuid;"
-      }
+      },
+      "notes": "Persists Postiz's returned per-platform post ids into\ncontent_queue.external_post_ids (JSONB) and flips status\nto PUBLISHED.",
+      "notesInFlow": true
     },
     {
       "id": "vp-mark-failed",
       "name": "Mark Failed",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1720, 320],
+      "position": [
+        1720,
+        320
+      ],
       "parameters": {
         "operation": "executeQuery",
         "query": "UPDATE content_queue SET status = 'FAILED', error_log = $2 WHERE id = $1::uuid;"
-      }
+      },
+      "notes": "Any error in the publish chain lands here instead of leaving\nthe row stuck in PROCESSING forever. error_log should always\nbe populated when this fires.",
+      "notesInFlow": true
     }
   ],
   "connections": {
     "Every 10 Minutes": {
-      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Check Security State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Refresh Expiring Channels Schedule": {
-      "main": [[{ "node": "Check Security State", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Check Security State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Check Security State": {
-      "main": [[{ "node": "Gate: Mode Is NOMINAL", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Gate: Mode Is NOMINAL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Gate: Mode Is NOMINAL": {
-      "main": [[
-        { "node": "Fetch Due Scheduled Jobs", "type": "main", "index": 0 },
-        { "node": "Refresh Expiring Channel Tokens", "type": "main", "index": 0 }
-      ], []]
+      "main": [
+        [
+          {
+            "node": "Fetch Due Scheduled Jobs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Refresh Expiring Channel Tokens",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
     },
     "Fetch Due Scheduled Jobs": {
-      "main": [[{ "node": "Load Connected Channels", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Load Connected Channels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Load Connected Channels": {
-      "main": [[{ "node": "Postiz Upload Media", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Postiz Upload Media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Postiz Upload Media": {
-      "main": [[{ "node": "Postiz Create Post", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Postiz Create Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Postiz Create Post": {
       "main": [
-        [{ "node": "Mark Published", "type": "main", "index": 0 }],
-        [{ "node": "Mark Failed", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Mark Published",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   }
